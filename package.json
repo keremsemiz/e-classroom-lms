@@ -1,0 +1,40 @@
+{
+  "name": "e-classroom-lms",
+  "version": "2.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.14"
+  },
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1",
+    "build": "next build",
+    "start": "next start",
+    "check": "tsc --noEmit",
+    "db:check": "node scripts/db.mjs check",
+    "db:migrate": "node scripts/db.mjs migrate",
+    "db:local": "node scripts/db.mjs local",
+    "db:invite": "node scripts/db.mjs invite",
+    "test": "node test/workflows.mjs",
+    "format": "prettier --write src scripts test next.config.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.2.6",
+    "@libsql/client": "0.18.0",
+    "bcryptjs": "^3.0.3",
+    "csv-parse": "^7.0.3",
+    "lucide-react": "^0.577.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "axe-core": "^4.11.1",
+    "playwright": "^1.57.0",
+    "prettier": "^3.7.4",
+    "typescript": "^5.9.3"
+  }
+}

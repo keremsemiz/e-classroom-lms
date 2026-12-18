@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 290" fill="none">
+<defs>
+ <path id="bird" d="M0 0q8 0 12 6 5-9 13-9" stroke="#174039" stroke-width="2.4" stroke-linecap="round"/>
+ <g id="tree"><path d="M0 0Q-4-78-11-89l-38-25 6-5 33 18-11-29 5-3 15 28 8-34 7 3-5 35 33-25 4 6-30 30Q9-68 20 0Z" fill="#14443e"/>
+ <g fill="#197664"><ellipse cx="-43" cy="-129" rx="45" ry="19"/><ellipse cx="-5" cy="-148" rx="48" ry="22"/><ellipse cx="46" cy="-129" rx="35" ry="16"/><ellipse cx="13" cy="-125" rx="28" ry="12"/></g><path d="M-50-148q51-47 99 0-30-10-47 5zM-87-132q29-32 58-9Z" fill="#45976a"/></g>
+ <g id="window"><path fill="#124b46" d="M0 0h28v40H0z"/><path stroke="#eecb87" stroke-width="3" d="M14 0v40M0 15h28"/></g>
+ <pattern id="tiles" width="12" height="8" patternUnits="userSpaceOnUse"><path d="M2 0 0 8" stroke="#ab462b" stroke-width="1"/></pattern>
+</defs>
+<circle cx="376" cy="111" r="85" fill="#ffb747"/>
+<path d="M92 186Q180 80 310 153 485 33 640 121v169H89Z" fill="#9dc7a0"/>
+<path d="M6 247Q146 129 331 171 531 106 640 159v131H0Z" fill="#65a777"/>
+<use href="#tree" transform="translate(176 234) scale(.66)"/><use href="#tree" transform="translate(594 230) scale(1.23)"/>
+<path fill="#f3bd76" d="M217 147h307v105H217z"/><path fill="#fff3cd" d="M217 147h225v105H217z"/>
+<path fill="#d55c37" d="M192 155l47-55h256l45 55z"/><path fill="url(#tiles)" d="M192 155l47-55h256l45 55z"/>
+<path fill="#a4412d" d="M192 151h348v8H192z"/>
+<use href="#window" x="239" y="178"/><use href="#window" x="282" y="178"/><use href="#window" x="417" y="178"/><use href="#window" x="464" y="178"/>
+<path fill="#f9dda0" d="M322 249V141l44-44 42 44v108z"/><path d="m309 145 57-57 56 57" stroke="#8a372a" stroke-width="10"/>
+<path d="M344 248v-54a21 21 0 0 1 42 0v54" fill="#123d37"/><circle cx="365" cy="136" r="12" fill="#fff5ce"/><path stroke="#164f42" stroke-width="2" d="M365 129v8h6"/>
+<path fill="#e5a84e" d="M0 289q184-71 353-42 170-9 287-5v48H0Z"/>
+<path fill="#ffdb8f" d="M344 248q-28 15-108 42h258q-46-27-108-42z"/>
+<path fill="#155d50" d="M0 290q100-25 125-60 12-29 32 0 22-50 37-1 35-25 36 13 43-14 60 17l-100 31zm425-17q35-40 69-22 8-38 40-20 1-30 26-21 25-42 40-12 17-28 40-28v120H467z"/>
+<path fill="#103e39" d="M520 290q-16-16-26-57 35 12 44 31-4-49 14-67 13 30 5 59 16-32 44-29-2 15-14 32 23-22 53-18v49zm-370 0-74-2Q70 271 68 245q20 9 23 19-1-40 16-58 9 12 6 48 20-23 45-25-3 21-24 34 31-12 52-5Z"/>
+<use href="#bird" x="211" y="61"/><use href="#bird" x="249" y="40"/><use href="#bird" x="267" y="68"/>
+</svg>
