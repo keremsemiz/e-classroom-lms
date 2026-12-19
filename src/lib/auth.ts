@@ -1,353 +1,161 @@
-import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { createClient } from '@libsql/client';
-import { UserRole } from '@prisma/client';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'e-classroom-smz-education-secret-key-2024';
-const JWT_EXPIRES_IN = '7d';
-const SALT_ROUNDS = 12;
-
-export interface JWTPayload {
-  userId: string;
-  email: string;
-  role: UserRole;
-  schoolId?: string;
+import bcrypt from 'bcryptjs'
+import { cookies } from 'next/headers'
+import { cache } from 'react'
+import { z } from 'zod'
+import {
+  db,
+  first,
+  batch,
+  stmt,
+  uid,
+  digest,
+  token,
+  validSchool,
+  allow,
+  email,
+  text,
+  language,
+  bool,
+  type User,
+  type Body,
+} from './db'
+const cookie = 'auth-token'
+const opts = {
+  path: '/',
+  httpOnly: true,
+  secure: process.env.NODE_ENV === 'production',
+  sameSite: 'lax' as const,
 }
-
-export interface AuthUser {
-  id: string;
-  email: string;
-  name: string;
-  role: UserRole;
-  schoolId?: string | null;
-  avatar?: string | null;
+const password = z
+  .string()
+  .min(12)
+  .refine((v) => Buffer.byteLength(v) <= 72 && v.trim().length >= 12)
+const pref = "CASE WHEN json_valid(u.preferences) THEN u.preferences ELSE '{}' END"
+export const current = cache(async () => {
+  const value = (await cookies()).get(cookie)?.value
+  if (!value || !/^[a-zA-Z0-9_-]{43}$/.test(value)) return
+  return first<User>(
+    `SELECT u.id,u.name,u.email,u.role,u.schoolId,s.name school,
+ CASE WHEN dp.language IS NOT NULL THEN dp.language WHEN json_extract(${pref},'$.language') IN ('en','fr','es') THEN json_extract(${pref},'$.language')
+ WHEN json_valid(s.settings) THEN CASE WHEN json_extract(s.settings,'$.language') IN ('en','fr','es') THEN json_extract(s.settings,'$.language') ELSE 'en' END ELSE 'en' END language,
+ coalesce(dp.large,0) large,coalesce(dp.contrast,0) contrast,coalesce(dp.quiet,0) quiet,
+ (SELECT count(*) FROM Message WHERE receiverId=u.id AND read=0) unread,
+ (SELECT count(*) FROM Notification WHERE userId=u.id AND read=0) alerts
+ FROM Session x JOIN User u ON x.userId=u.id JOIN AccountAccess a ON u.id=a.userId LEFT JOIN School s ON u.schoolId=s.id
+ LEFT JOIN DisplayPreference dp ON dp.userId=u.id WHERE x.token=? AND datetime(x.expiresAt)>datetime('now') AND a.activatedAt IS NOT NULL AND u.isActive=1 AND ${validSchool}`,
+    digest(value),
+  )
+})
+async function clearCookie() {
+  ;(await cookies()).set(cookie, '', { ...opts, maxAge: 0 })
 }
-
-// Get database client
-export function getDb() {
-  const databaseUrl = process.env.DATABASE_URL
-  const authToken = process.env.DATABASE_AUTH_TOKEN
-
-  if (!databaseUrl || !authToken) {
-    throw new Error('Database environment variables not set')
-  }
-
-  return createClient({
-    url: databaseUrl,
-    authToken: authToken,
-  })
+export async function logout() {
+  const value = (await cookies()).get(cookie)?.value
+  if (value) await db().execute(stmt('DELETE FROM Session WHERE token=?', digest(value)))
+  await clearCookie()
 }
-
-// ============================================
-// PASSWORD UTILITIES
-// ============================================
-
-export async function hashPassword(password: string): Promise<string> {
-  return bcrypt.hash(password, SALT_ROUNDS);
+export async function throttle(key: string, max = 10) {
+  const now = Date.now()
+  const [, result] = await batch(
+    stmt('DELETE FROM Throttle WHERE untilTime<?', now),
+    stmt(
+      'INSERT INTO Throttle(bucket,attempts,untilTime) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1 RETURNING attempts',
+      digest(key),
+      now + 900000,
+    ),
+  )
+  allow(Number(result.rows[0].attempts) <= max, 429, 'slow')
 }
-
-export async function verifyPassword(password: string, hashedPassword: string): Promise<boolean> {
-  return bcrypt.compare(password, hashedPassword);
-}
-
-// ============================================
-// JWT UTILITIES
-// ============================================
-
-export function generateToken(payload: JWTPayload): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-}
-
-export function verifyToken(token: string): JWTPayload | null {
-  try {
-    return jwt.verify(token, JWT_SECRET) as JWTPayload;
-  } catch {
-    return null;
-  }
-}
-
-// ============================================
-// SESSION MANAGEMENT
-// ============================================
-
-async function createSession(
-  userId: string,
-  userAgent?: string,
-  ipAddress?: string
-): Promise<{ token: string }> {
-  const db = getDb()
-
-  // Get user info
-  const result = await db.execute({
-    sql: 'SELECT id, email, role, schoolId FROM User WHERE id = ?',
-    args: [userId]
-  })
-
-  if (result.rows.length === 0) {
-    throw new Error('User not found');
-  }
-
-  const user = result.rows[0]
-  const token = generateToken({
-    userId: user.id as string,
-    email: user.email as string,
-    role: user.role as UserRole,
-    schoolId: user.schoolId as string | undefined,
-  });
-
-  const expiresAt = new Date();
-  expiresAt.setDate(expiresAt.getDate() + 7);
-
-  const sessionId = generateCuid()
-  await db.execute({
-    sql: `INSERT INTO Session (id, userId, token, userAgent, ipAddress, expiresAt)
-          VALUES (?, ?, ?, ?, ?, ?)`,
-    args: [sessionId, userId, token, userAgent || null, ipAddress || null, expiresAt.toISOString()]
-  });
-
-  return { token };
-}
-
-export async function validateSession(token: string): Promise<AuthUser | null> {
-  const db = getDb()
-  const payload = verifyToken(token);
-  if (!payload) return null;
-
-  const result = await db.execute({
-    sql: `SELECT s.id as sessionId, s.expiresAt, u.id, u.email, u.name, u.role, u.schoolId, u.avatar, u.isActive
-          FROM Session s
-          JOIN User u ON s.userId = u.id
-          WHERE s.token = ?`,
-    args: [token]
-  })
-
-  if (result.rows.length === 0) {
-    return null;
-  }
-
-  const row = result.rows[0]
-
-  if (row.isActive !== 1) {
-    return null;
-  }
-
-  const expiresAt = new Date(row.expiresAt as string)
-  if (expiresAt < new Date()) {
-    await db.execute({
-      sql: 'DELETE FROM Session WHERE id = ?',
-      args: [row.sessionId]
+export async function signIn(b: Body, activate: boolean) {
+  const data = z
+    .strictObject({
+      email,
+      password: activate ? password : z.string().min(1).max(512),
+      code: text(100).optional(),
     })
-    return null;
+    .parse(b)
+  await throttle('login:' + data.email)
+  const u = await first<{
+    id: string
+    password: string
+    activatedAt: string | null
+    invite: string | null
+  }>(
+    `SELECT u.id,u.password,a.activatedAt,CASE WHEN datetime(a.expiresAt)>datetime('now') THEN a.invite END invite
+ FROM User u JOIN AccountAccess a ON a.userId=u.id LEFT JOIN School s ON u.schoolId=s.id WHERE lower(u.email)=? AND u.isActive=1 AND ${validSchool}`,
+    data.email,
+  )
+  const key = token()
+  let hash = u?.password
+  if (activate) {
+    allow(u && data.code && u.invite === digest(data.code), 401, 'credentials')
+    hash = await bcrypt.hash(data.password, 12)
+    const [claimed] = await batch(
+      stmt(
+        "UPDATE AccountAccess SET activatedAt=CURRENT_TIMESTAMP,invite=NULL,expiresAt=NULL WHERE userId=? AND invite=? AND datetime(expiresAt)>datetime('now') RETURNING userId",
+        u.id,
+        u.invite,
+      ),
+      stmt(
+        'UPDATE User SET password=?,isVerified=1,updatedAt=CURRENT_TIMESTAMP WHERE id=? AND changes()=1',
+        hash,
+        u.id,
+      ),
+    )
+    allow(claimed.rows.length === 1, 401, 'credentials')
+  } else {
+    const ok = await bcrypt.compare(
+      data.password,
+      u?.activatedAt ? u.password : '$2b$12$' + 'A'.repeat(53),
+    )
+    allow(ok && u?.activatedAt, 401, 'credentials')
   }
-
-  return {
-    id: row.id as string,
-    email: row.email as string,
-    name: row.name as string,
-    role: row.role as UserRole,
-    schoolId: row.schoolId as string | null,
-    avatar: row.avatar as string | null,
-  };
+  allow(u && hash, 401, 'credentials')
+  const [, created] = await batch(
+    stmt("DELETE FROM Session WHERE expiresAt < datetime('now')"),
+    stmt(
+      "INSERT INTO Session(id,userId,token,expiresAt) SELECT ?,u.id,?,datetime('now','+8 hours') FROM User u JOIN AccountAccess a ON a.userId=u.id WHERE u.id=? AND u.password=? AND u.isActive=1 AND a.activatedAt IS NOT NULL",
+      uid(),
+      digest(key),
+      u.id,
+      hash,
+    ),
+    stmt('UPDATE User SET lastLogin=CURRENT_TIMESTAMP WHERE id=? AND changes()=1', u.id),
+    stmt('UPDATE AccountAccess SET signedInAt=CURRENT_TIMESTAMP WHERE userId=? AND changes()=1', u.id),
+    stmt('DELETE FROM Throttle WHERE bucket=?', digest('login:' + data.email)),
+  )
+  allow(created.rowsAffected === 1, 401, 'credentials')
+  ;(await cookies()).set(cookie, key, { ...opts, maxAge: 28800 })
+  return { success: true }
 }
-
-export async function invalidateSession(token: string): Promise<void> {
-  const db = getDb()
-  try {
-    await db.execute({
-      sql: 'DELETE FROM Session WHERE token = ?',
-      args: [token]
-    })
-  } catch {
-    // Session might not exist, ignore
-  }
+export async function settings(u: User, b: Body) {
+  const d = z.object({ name: text(120), language, large: bool, quiet: bool, contrast: bool }).parse(b)
+  await batch(
+    stmt('UPDATE User SET name=?,updatedAt=CURRENT_TIMESTAMP WHERE id=?', d.name, u.id),
+    stmt(
+      'INSERT INTO DisplayPreference(userId,language,large,quiet,contrast) VALUES(?,?,?,?,?) ON CONFLICT(userId) DO UPDATE SET language=excluded.language,large=excluded.large,quiet=excluded.quiet,contrast=excluded.contrast',
+      u.id,
+      d.language,
+      d.large,
+      d.quiet,
+      d.contrast,
+    ),
+  )
 }
-
-// ============================================
-// AUTHENTICATION FUNCTIONS
-// ============================================
-
-export async function registerUser(data: {
-  email: string;
-  password: string;
-  name: string;
-  role?: UserRole;
-  schoolId?: string;
-}): Promise<{ user: AuthUser; token: string }> {
-  const db = getDb()
-
-  // Check if user already exists
-  const existing = await db.execute({
-    sql: 'SELECT id FROM User WHERE email = ?',
-    args: [data.email.toLowerCase()]
-  })
-
-  if (existing.rows.length > 0) {
-    throw new Error('User with this email already exists');
-  }
-
-  // Hash password
-  const hashedPassword = await hashPassword(data.password);
-
-  // Create user
-  const userId = generateCuid()
-  await db.execute({
-    sql: `INSERT INTO User (id, email, password, name, role, schoolId, isActive)
-          VALUES (?, ?, ?, ?, ?, ?, 1)`,
-    args: [
-      userId,
-      data.email.toLowerCase(),
-      hashedPassword,
-      data.name,
-      data.role || 'STUDENT',
-      data.schoolId || null
-    ]
-  })
-
-  // Create session
-  const { token } = await createSession(userId);
-
-  return {
-    user: {
-      id: userId,
-      email: data.email.toLowerCase(),
-      name: data.name,
-      role: data.role || UserRole.STUDENT,
-      schoolId: data.schoolId || null,
-      avatar: null,
-    },
-    token,
-  };
-}
-
-export async function loginUser(
-  email: string,
-  password: string,
-  userAgent?: string,
-  ipAddress?: string
-): Promise<{ user: AuthUser; token: string }> {
-  console.log('[loginUser] Starting login for:', email)
-  const db = getDb()
-
-  const result = await db.execute({
-    sql: 'SELECT * FROM User WHERE email = ?',
-    args: [email.toLowerCase()]
-  })
-
-  if (result.rows.length === 0) {
-    throw new Error('Invalid email or password');
-  }
-
-  const user = result.rows[0]
-
-  if (user.isActive !== 1) {
-    throw new Error('Account is disabled. Please contact administrator.');
-  }
-
-  const isValidPassword = await verifyPassword(password, user.password as string);
-  if (!isValidPassword) {
-    throw new Error('Invalid email or password');
-  }
-
-  // Update last login
-  await db.execute({
-    sql: 'UPDATE User SET lastLogin = ? WHERE id = ?',
-    args: [new Date().toISOString(), user.id]
-  })
-
-  // Create session
-  const { token } = await createSession(user.id as string, userAgent, ipAddress);
-
-  return {
-    user: {
-      id: user.id as string,
-      email: user.email as string,
-      name: user.name as string,
-      role: user.role as UserRole,
-      schoolId: user.schoolId as string | null,
-      avatar: user.avatar as string | null,
-    },
-    token,
-  };
-}
-
-export async function logoutUser(token: string): Promise<void> {
-  await invalidateSession(token);
-}
-
-// ============================================
-// AUTHORIZATION HELPERS
-// ============================================
-
-export function hasRole(user: AuthUser, roles: UserRole[]): boolean {
-  return roles.includes(user.role);
-}
-
-export function isTeacher(user: AuthUser): boolean {
-  return user.role === UserRole.TEACHER;
-}
-
-export function isStudent(user: AuthUser): boolean {
-  return user.role === UserRole.STUDENT;
-}
-
-export function isAdmin(user: AuthUser): boolean {
-  return user.role === UserRole.SCHOOL_ADMIN || user.role === UserRole.SUPER_ADMIN;
-}
-
-export function isSuperAdmin(user: AuthUser): boolean {
-  return user.role === UserRole.SUPER_ADMIN;
-}
-
-export function canManageClass(user: AuthUser, classTeacherId: string): boolean {
-  if (isSuperAdmin(user)) return true;
-  if (user.role === UserRole.SCHOOL_ADMIN) return true;
-  if (user.role === UserRole.TEACHER && user.id === classTeacherId) return true;
-  return false;
-}
-
-export function canGrade(user: AuthUser): boolean {
-  return user.role === UserRole.TEACHER ||
-         user.role === UserRole.SCHOOL_ADMIN ||
-         user.role === UserRole.SUPER_ADMIN;
-}
-
-export function canViewAllUsers(user: AuthUser): boolean {
-  return isAdmin(user);
-}
-
-// ============================================
-// UTILITY FUNCTIONS
-// ============================================
-
-export function generateRandomCode(length: number = 6): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let result = '';
-  for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
-}
-
-export async function generateUniqueClassCode(): Promise<string> {
-  const db = getDb()
-  let code = generateRandomCode(6);
-  let attempts = 0;
-
-  while (attempts < 100) {
-    const result = await db.execute({
-      sql: 'SELECT id FROM Class WHERE code = ?',
-      args: [code]
-    })
-    if (result.rows.length === 0) return code;
-    code = generateRandomCode(6);
-    attempts++;
-  }
-
-  throw new Error('Unable to generate unique class code');
-}
-
-function generateCuid(): string {
-  const timestamp = Date.now().toString(36)
-  const random = Math.random().toString(36).substring(2, 10)
-  return `c${timestamp}${random}`
+export async function changePassword(u: User, b: Body) {
+  const d = z.object({ currentPassword: text(512), newPassword: password }).parse(b)
+  await throttle('password:' + u.id)
+  const old = (await first<{ password: string }>('SELECT password FROM User WHERE id=?', u.id))!
+  allow(await bcrypt.compare(String(b.currentPassword), old.password), 400, 'credentials')
+  const [result] = await batch(
+    stmt(
+      'UPDATE User SET password=?,updatedAt=CURRENT_TIMESTAMP WHERE id=? AND password=?',
+      await bcrypt.hash(d.newPassword, 12),
+      u.id,
+      old.password,
+    ),
+    stmt('DELETE FROM Session WHERE userId=?', u.id),
+  )
+  allow(result.rowsAffected, 409, 'conflict')
+  await clearCookie()
 }
